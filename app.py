@@ -25,7 +25,8 @@ import streamlit.components.v1 as components
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from dataset_storage import (
-    load_shared_dataset,
+    append_to_shared_dataset,
+    load_shared_datasets,
     load_shared_python_files,
     save_shared_dataset,
     save_shared_python_file,
@@ -273,38 +274,80 @@ DATASETS = {
 }
 
 try:
-    shared_df, shared_saved_at = load_shared_dataset(SQLITE_DB_PATH)
+    shared_datasets = load_shared_datasets(SQLITE_DB_PATH)
     shared_python_files = load_shared_python_files(SQLITE_DB_PATH)
 except (sqlite3.Error, OSError, ValueError) as error:
     st.sidebar.error(f"Could not load the shared SQLite dataset: {error}")
     st.stop()
 
-if st.session_state.pop("activate_shared_dataset", False):
+shared_dataset_names = list(shared_datasets)
+activated_shared_dataset = st.session_state.pop("activate_shared_dataset", None)
+if activated_shared_dataset:
     st.session_state["use_shared_dataset"] = True
+    st.session_state["dataset_selection"] = activated_shared_dataset
 
 if "use_shared_dataset" not in st.session_state:
-    st.session_state["use_shared_dataset"] = shared_df is not None
+    st.session_state["use_shared_dataset"] = bool(shared_dataset_names)
+if not shared_dataset_names:
+    st.session_state["use_shared_dataset"] = False
+if "dataset_selection" not in st.session_state:
+    st.session_state["dataset_selection"] = (
+        shared_dataset_names[-1]
+        if st.session_state["use_shared_dataset"]
+        else next(iter(DATASETS))
+    )
+if (
+    st.session_state["use_shared_dataset"]
+    and st.session_state["dataset_selection"] not in shared_dataset_names
+):
+    st.session_state["dataset_selection"] = shared_dataset_names[-1]
+elif (
+    not st.session_state["use_shared_dataset"]
+    and st.session_state["dataset_selection"] not in DATASETS
+):
+    st.session_state["dataset_selection"] = next(iter(DATASETS))
 
-if st.session_state.pop("shared_dataset_saved", False):
-    st.sidebar.success("Shared dataset saved.")
 
-use_shared_dataset = st.sidebar.checkbox(
+def _select_shared_dataset():
+    st.session_state["dataset_selection"] = shared_dataset_names[-1]
+
+
+def _select_builtin_dataset():
+    if st.session_state.get("dataset_selection") in shared_dataset_names:
+        st.session_state["dataset_selection"] = next(iter(DATASETS))
+
+saved_shared_dataset_name = st.session_state.pop("shared_dataset_saved", None)
+if saved_shared_dataset_name:
+    st.sidebar.success(f"Added {saved_shared_dataset_name}.")
+
+show_shared_dataset = st.sidebar.checkbox(
     "Use shared SQLite dataset",
-    disabled=shared_df is None,
+    disabled=not shared_dataset_names,
     key="use_shared_dataset",
+    on_change=(
+        _select_shared_dataset
+        if shared_dataset_names
+        else _select_builtin_dataset
+    ),
 )
-if shared_df is None:
+if not shared_dataset_names:
     st.sidebar.caption("Save a dataset below to make it available to everyone.")
-elif shared_saved_at:
-    st.sidebar.caption(f"Shared dataset last saved: {shared_saved_at}")
+
+dataset_options = shared_dataset_names if show_shared_dataset else list(DATASETS)
 
 dataset_name = st.sidebar.selectbox(
-    "Built-in teaching dataset",
-    list(DATASETS),
-    disabled=use_shared_dataset,
+    "Shared datasets" if show_shared_dataset else "Built-in teaching dataset",
+    dataset_options,
+    key="dataset_selection",
 )
-filename, dataset_note = DATASETS[dataset_name]
-if not use_shared_dataset:
+use_shared_dataset = show_shared_dataset
+if use_shared_dataset:
+    shared_df, shared_saved_at = shared_datasets[dataset_name]
+    filename, dataset_note = None, ""
+else:
+    filename, dataset_note = DATASETS[dataset_name]
+    shared_saved_at = None
+if dataset_note:
     st.sidebar.caption(dataset_note)
 
 uploaded = st.sidebar.file_uploader(
@@ -316,7 +359,7 @@ if uploaded is not None:
     _uploaded_file_path(uploaded, DATA_UPLOAD_DIR)
 
 source_identity = (
-    f"shared:{shared_saved_at or 'unknown'}"
+    f"shared:{dataset_name}:{shared_saved_at or 'unknown'}"
     if use_shared_dataset
     else f"{dataset_name}:{filename or ''}:{uploaded.name if uploaded else ''}"
 )
@@ -371,19 +414,50 @@ if st.checkbox("Show data preview", value=True):
         key=preview_key,
     )
 
-st.sidebar.warning(
-    "Saving replaces the shared dataset for all users. "
-    "Use this only when that is intended."
-)
-if st.sidebar.button("Save current data as shared SQLite dataset"):
+st.sidebar.warning("Shared datasets are available to all users.")
+add_shared_col, append_shared_col = st.sidebar.columns(2)
+if add_shared_col.button("Add current data as shared SQLite dataset"):
     try:
-        save_shared_dataset(df, SQLITE_DB_PATH)
+        saved_name = save_shared_dataset(df, SQLITE_DB_PATH)
     except (sqlite3.Error, OSError, TypeError, ValueError) as error:
         st.sidebar.error(f"Could not save the shared SQLite dataset: {error}")
     else:
-        st.session_state["activate_shared_dataset"] = True
-        st.session_state["shared_dataset_saved"] = True
+        st.session_state["activate_shared_dataset"] = saved_name
+        st.session_state["shared_dataset_saved"] = saved_name
         st.rerun()
+append_target_name = (
+    dataset_name if use_shared_dataset else (
+        shared_dataset_names[-1] if shared_dataset_names else None
+    )
+)
+if append_shared_col.button(
+    "Append current data to shared dataset",
+    disabled=append_target_name is None,
+    help=(
+        f"Append rows to {append_target_name}."
+        if append_target_name
+        else "Add a shared dataset first."
+    ),
+):
+    try:
+        appended_name = append_to_shared_dataset(
+            df,
+            append_target_name,
+            SQLITE_DB_PATH,
+        )
+    except (sqlite3.Error, OSError, TypeError, ValueError) as error:
+        st.sidebar.error(f"Could not append to the shared SQLite dataset: {error}")
+    else:
+        st.session_state["activate_shared_dataset"] = appended_name
+        st.session_state["shared_dataset_appended"] = appended_name
+        st.rerun()
+
+appended_shared_dataset_name = st.session_state.pop(
+    "shared_dataset_appended",
+    None,
+)
+if appended_shared_dataset_name:
+    st.sidebar.success(f"Appended current data to {appended_shared_dataset_name}.")
 
 data_csv = df.to_csv(index=False).encode("utf-8")
 st.sidebar.download_button(

@@ -8,7 +8,7 @@ import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from dataset_storage import (
-    load_shared_dataset,
+    load_shared_datasets,
     load_shared_python_files,
     save_shared_dataset,
 )
@@ -18,6 +18,42 @@ APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 
 
 class SharedDatasetAppTests(unittest.TestCase):
+    def test_checked_picker_contains_only_saved_shared_datasets(self):
+        first_dataset = pd.DataFrame({"student": ["A"], "score": [3]})
+        second_dataset = pd.DataFrame({"student": ["B"], "score": [5]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(first_dataset, database_path)
+            save_shared_dataset(second_dataset, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                dataset_picker = next(
+                    widget for widget in app.sidebar.selectbox
+                    if widget.label == "Shared datasets"
+                )
+                shared_options = list(dataset_picker.options)
+                dataset_picker.select("Shared dataset 2").run()
+                loaded_dataset = app.data_editor[0].value.copy()
+
+                shared_checkbox = next(
+                    widget for widget in app.sidebar.checkbox
+                    if widget.label == "Use shared SQLite dataset"
+                )
+                shared_checkbox.uncheck().run()
+                builtin_picker = next(
+                    widget for widget in app.sidebar.selectbox
+                    if widget.label == "Built-in teaching dataset"
+                )
+                builtin_options = list(builtin_picker.options)
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(["Shared dataset 1", "Shared dataset 2"], shared_options)
+        pd.testing.assert_frame_equal(loaded_dataset, second_dataset)
+        self.assertIn("General teaching data", builtin_options)
+        self.assertNotIn("Shared dataset 1", builtin_options)
+
     def test_added_row_is_saved_and_restored_after_reload(self):
         initial = pd.DataFrame({"student": ["A"], "score": [3]})
         expected = pd.DataFrame({"student": ["A", "B"], "score": [3, 5]})
@@ -34,8 +70,12 @@ class SharedDatasetAppTests(unittest.TestCase):
                     "added_rows": [{"student": "B", "score": 5}],
                     "deleted_rows": [],
                 }
-                app.sidebar.button[0].click().run()
-                saved, _ = load_shared_dataset(database_path)
+                add_button = next(
+                    widget for widget in app.sidebar.button
+                    if widget.label == "Add current data as shared SQLite dataset"
+                )
+                add_button.click().run()
+                saved_datasets = load_shared_datasets(database_path)
                 reloaded_app = AppTest.from_file(
                     str(APP_PATH),
                     default_timeout=30,
@@ -46,10 +86,56 @@ class SharedDatasetAppTests(unittest.TestCase):
             [],
             [exception.message for exception in reloaded_app.exception],
         )
+        self.assertEqual(
+            ["Shared dataset 1", "Shared dataset 2"],
+            list(saved_datasets),
+        )
+        pd.testing.assert_frame_equal(
+            saved_datasets["Shared dataset 1"][0],
+            initial,
+        )
         self.assertTrue(app.sidebar.checkbox[0].value)
-        pd.testing.assert_frame_equal(saved, expected)
+        pd.testing.assert_frame_equal(
+            saved_datasets["Shared dataset 2"][0],
+            expected,
+        )
         self.assertTrue(reloaded_app.sidebar.checkbox[0].value)
         pd.testing.assert_frame_equal(reloaded_app.data_editor[0].value, expected)
+
+    def test_append_button_adds_current_dataframe_to_latest_shared_dataset(self):
+        initial = pd.DataFrame({"student": ["Existing"], "score": [3]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                shared_checkbox = next(
+                    widget for widget in app.sidebar.checkbox
+                    if widget.label == "Use shared SQLite dataset"
+                )
+                shared_checkbox.uncheck().run()
+                current_dataframe = app.data_editor[0].value.copy()
+
+                append_button = next(
+                    widget for widget in app.sidebar.button
+                    if widget.label == "Append current data to shared dataset"
+                )
+                append_button.click().run()
+                saved_datasets = load_shared_datasets(database_path)
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(["Shared dataset 1"], list(saved_datasets))
+        expected = pd.concat(
+            [initial, current_dataframe],
+            ignore_index=True,
+            sort=False,
+        )
+        pd.testing.assert_frame_equal(
+            saved_datasets["Shared dataset 1"][0],
+            expected,
+        )
 
     def test_shared_python_file_is_saved_selected_and_loaded(self):
         source_code = "print('shared script')"
