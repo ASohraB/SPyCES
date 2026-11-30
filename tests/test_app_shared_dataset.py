@@ -188,6 +188,52 @@ class SharedDatasetAppTests(unittest.TestCase):
         self.assertTrue(shared_files_checkbox.value)
         self.assertEqual(source_code, reloaded_app.session_state["analysis_code"])
 
+    def test_local_python_file_picker_can_open_subfolders(self):
+        nested_directory = APP_PATH.parent / "Uploads" / "Codes" / "Chapter-14-3"
+        nested_filename = "Chapter-14-3-Power.py"
+        expected_code = (nested_directory / nested_filename).read_bytes().decode("utf-8-sig")
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                file_picker = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Saved Python files"
+                )
+                self.assertIn("Chapter-14-3/", file_picker.options)
+                file_picker.select("Chapter-14-3/").run()
+
+                open_folder_button = next(
+                    widget for widget in app.button
+                    if widget.label == "Open selected folder"
+                )
+                open_folder_button.click().run()
+                nested_file_picker = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Saved Python files"
+                )
+                self.assertIn(nested_filename, nested_file_picker.options)
+                nested_file_picker.select(nested_filename).run()
+                load_button = next(
+                    widget for widget in app.button
+                    if widget.label == "Load selected file"
+                )
+                load_button.click().run()
+                up_button = next(
+                    widget for widget in app.button
+                    if widget.label == "Up one folder"
+                )
+                up_button.click().run()
+                root_file_picker = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Saved Python files"
+                )
+                self.assertIn("Chapter-14-3/", root_file_picker.options)
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(expected_code, app.session_state["analysis_code"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1059,12 +1059,41 @@ if not analysis.startswith("13."):
             file_selection_key = "shared_code_file_selection"
             load_file_button_key = "load_shared_code_file"
         else:
+            st.session_state.setdefault("saved_code_directory", "")
+            saved_code_directory = Path(st.session_state["saved_code_directory"])
+            code_directory = CODE_UPLOAD_DIR / saved_code_directory
+            if not code_directory.is_dir():
+                saved_code_directory = Path()
+                code_directory = CODE_UPLOAD_DIR
+                st.session_state["saved_code_directory"] = ""
+
+            st.caption(
+                f"Folder: /{saved_code_directory.as_posix() if saved_code_directory.parts else ''}"
+            )
+            if saved_code_directory.parts and st.button(
+                "Up one folder",
+                key="saved_code_up_one_folder",
+            ):
+                st.session_state["saved_code_directory"] = (
+                    saved_code_directory.parent.as_posix()
+                    if saved_code_directory.parent.parts
+                    else ""
+                )
+                st.rerun()
+
             saved_code_files = sorted(
-                (
+                [
+                    f"{path.name}/"
+                    for path in code_directory.iterdir()
+                    if path.is_dir() and not path.is_symlink()
+                ]
+                + [
                     path.name
-                    for path in CODE_UPLOAD_DIR.iterdir()
-                    if path.is_file() and path.suffix.lower() == ".py"
-                ),
+                    for path in code_directory.iterdir()
+                    if path.is_file()
+                    and not path.is_symlink()
+                    and path.suffix.lower() == ".py"
+                ],
                 key=str.casefold,
             )
             file_placeholder = "Select a saved file..."
@@ -1077,16 +1106,29 @@ if not analysis.startswith("13."):
             saved_code_options,
             key=file_selection_key,
         )
+        selected_local_folder = (
+            not use_shared_python_files
+            and selected_code_file != file_placeholder
+            and selected_code_file.endswith("/")
+        )
         load_saved_code = st.button(
-            "Load selected file",
+            "Open selected folder" if selected_local_folder else "Load selected file",
             disabled=selected_code_file == file_placeholder,
             key=load_file_button_key,
         )
         if load_saved_code:
-            if use_shared_python_files:
+            if selected_local_folder:
+                folder_name = selected_code_file[:-1]
+                st.session_state["saved_code_directory"] = (
+                    (saved_code_directory / folder_name).as_posix()
+                    if saved_code_directory.parts
+                    else folder_name
+                )
+                st.rerun()
+            elif use_shared_python_files:
                 saved_code = shared_python_files[selected_code_file]
             else:
-                saved_code_path = CODE_UPLOAD_DIR / selected_code_file
+                saved_code_path = code_directory / selected_code_file
                 try:
                     saved_code = saved_code_path.read_bytes().decode("utf-8-sig")
                 except UnicodeDecodeError:
@@ -1110,8 +1152,9 @@ if not analysis.startswith("13."):
             key="load_code_file",
         )
         shared_filename_default = (
-            selected_code_file
+            Path(selected_code_file.rstrip("/")).name
             if selected_code_file != file_placeholder
+            and not selected_local_folder
             else "analysis.py"
         )
         shared_filename_key = (
