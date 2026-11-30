@@ -6,7 +6,7 @@ df = pd.DataFrame({
 })
 
 
-result = pg.normality(df['studyTime']())
+result = pg.normality(df['studyTime'])
 sns.histplot(df['studyTime'], kde=True)
 
 pg.qqplot(df['studyTime'])
