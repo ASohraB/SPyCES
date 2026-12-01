@@ -395,24 +395,178 @@ else:
     st.session_state.pop("code_loaded_dataframe_revision", None)
 
 df.columns = [str(c).strip() for c in df.columns]
-all_cols = list(df.columns)
-num_cols = list(df.select_dtypes(include=np.number).columns)
-st.sidebar.write(f"{len(df)} rows × {len(df.columns)} columns")
 
 data_preview = None
 if st.checkbox("Show data preview", value=True):
-    data_preview = st.empty()
     preview_key = (
         f"code_dataframe_{data_source_key}_"
         f"{st.session_state.get('code_loaded_dataframe_revision', 0)}"
         if use_code_df else f"dataset_dataframe_{data_source_key}"
     )
-    df = data_preview.data_editor(
-        df,
-        width="stretch",
-        num_rows="dynamic",
-        key=preview_key,
+    dataframe_state_key = f"{preview_key}_value"
+    editor_revision_key = f"{preview_key}_revision"
+    added_columns_state_key = f"{preview_key}_added_columns"
+    column_types_state_key = f"{preview_key}_column_types"
+    column_visibility_key = f"{preview_key}_column_visible"
+    if dataframe_state_key in st.session_state:
+        df = st.session_state[dataframe_state_key].copy()
+
+    add_column_col, editor_col = st.columns([0.45, 10])
+    with add_column_col:
+        add_column = st.button(
+            "+",
+            key=f"{preview_key}_add_column",
+            help="Add a column after the first column",
+        )
+    if add_column:
+        column_name = "New column"
+        suffix = 2
+        while column_name in df.columns:
+            column_name = f"New column {suffix}"
+            suffix += 1
+        added_column_names = st.session_state.get(added_columns_state_key, [])
+        insert_at = min(1, len(df.columns))
+        for added_column_name in added_column_names:
+            if added_column_name in df.columns:
+                insert_at = max(
+                    insert_at,
+                    df.columns.get_loc(added_column_name) + 1,
+                )
+        df.insert(
+            insert_at,
+            column_name,
+            pd.Series(np.nan, index=df.index, dtype=float),
+        )
+        st.session_state[added_columns_state_key] = [
+            *added_column_names,
+            column_name,
+        ]
+        st.session_state[
+            f"{column_visibility_key}_{len(added_column_names)}"
+        ] = True
+        column_types = dict(
+            st.session_state.get(column_types_state_key, {})
+        )
+        column_types[column_name] = "Numeric"
+        st.session_state[column_types_state_key] = column_types
+        st.session_state[dataframe_state_key] = df.copy()
+        st.session_state[editor_revision_key] = (
+            st.session_state.get(editor_revision_key, 0) + 1
+        )
+
+    added_column_names = list(
+        st.session_state.get(added_columns_state_key, [])
     )
+    visible_added_columns = [
+        (index, column_name)
+        for index, column_name in enumerate(added_column_names)
+        if st.session_state.get(f"{column_visibility_key}_{index}", True)
+    ]
+    hidden_added_columns = [
+        (index, column_name)
+        for index, column_name in enumerate(added_column_names)
+        if not st.session_state.get(f"{column_visibility_key}_{index}", True)
+    ]
+    column_types = dict(st.session_state.get(column_types_state_key, {}))
+    renamed_columns = False
+    if hidden_added_columns:
+        with st.popover("Restore hidden columns"):
+            for index, column_name in hidden_added_columns:
+                st.checkbox(
+                    column_name,
+                    key=f"{column_visibility_key}_{index}",
+                )
+    if visible_added_columns:
+        with st.container(height=220, border=True):
+            st.caption("Added column settings")
+            for index, column_name in visible_added_columns:
+                name_col, type_col, visibility_col = st.columns([3, 1, 1])
+                with name_col:
+                    edited_name = st.text_input(
+                        f"Column {index + 1} name",
+                        value=column_name,
+                        key=f"{preview_key}_column_name_{index}",
+                    ).strip()
+                if not edited_name:
+                    st.error("Column names cannot be empty.")
+                elif edited_name != column_name:
+                    if edited_name in df.columns:
+                        st.error(
+                            f"A column named {edited_name!r} already exists."
+                        )
+                    else:
+                        df = df.rename(columns={column_name: edited_name})
+                        column_types[edited_name] = column_types.pop(
+                            column_name,
+                            "Numeric",
+                        )
+                        added_column_names[index] = edited_name
+                        renamed_columns = True
+                        column_name = edited_name
+
+                current_type = column_types.get(column_name, "Numeric")
+                with type_col:
+                    selected_type = st.selectbox(
+                        f"Column {index + 1} type",
+                        ("Numeric", "Text"),
+                        index=0 if current_type == "Numeric" else 1,
+                        key=f"{preview_key}_column_type_{index}",
+                    )
+                with visibility_col:
+                    st.checkbox(
+                        "Visible",
+                        key=f"{column_visibility_key}_{index}",
+                        help="Hide this added column from the data table",
+                    )
+                if selected_type != current_type:
+                    try:
+                        if selected_type == "Text":
+                            df[column_name] = df[column_name].astype("string")
+                        else:
+                            df[column_name] = pd.to_numeric(
+                                df[column_name],
+                                errors="raise",
+                            )
+                    except (TypeError, ValueError) as error:
+                        st.error(
+                            f"Could not change {column_name!r} to "
+                            f"{selected_type.lower()}: {error}"
+                        )
+                    else:
+                        column_types[column_name] = selected_type
+                        renamed_columns = True
+    st.session_state[column_types_state_key] = column_types
+    st.session_state[added_columns_state_key] = added_column_names
+    if renamed_columns:
+        st.session_state[dataframe_state_key] = df.copy()
+        st.session_state[editor_revision_key] = (
+            st.session_state.get(editor_revision_key, 0) + 1
+        )
+
+    editor_key = (
+        f"{preview_key}_{st.session_state.get(editor_revision_key, 0)}"
+    )
+    hidden_column_names = {
+        column_name for _, column_name in hidden_added_columns
+    }
+    displayed_columns = [
+        column_name for column_name in df.columns
+        if column_name not in hidden_column_names
+    ]
+    with editor_col:
+        data_preview = st.empty()
+        df = data_preview.data_editor(
+            df,
+            width="stretch",
+            num_rows="dynamic",
+            column_order=displayed_columns,
+            key=editor_key,
+        )
+    st.session_state[dataframe_state_key] = df.copy()
+
+all_cols = list(df.columns)
+num_cols = list(df.select_dtypes(include=np.number).columns)
+st.sidebar.write(f"{len(df)} rows × {len(df.columns)} columns")
 
 st.sidebar.warning("Shared datasets are available to all users.")
 add_shared_col, append_shared_col = st.sidebar.columns(2)

@@ -18,6 +18,88 @@ APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 
 
 class SharedDatasetAppTests(unittest.TestCase):
+    def test_add_column_inserts_blank_column_after_first_column(self):
+        initial = pd.DataFrame({"student": ["A"], "score": [3]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                self.assertFalse(
+                    any(
+                        widget.label == "Column 1 name"
+                        for widget in app.text_input
+                    )
+                )
+                add_column_button = next(
+                    widget for widget in app.button if widget.label == "+"
+                )
+                add_column_button.click().run()
+                added_dataframe = app.data_editor[0].value
+                self.assertTrue(
+                    any(
+                        widget.label == "Column 1 name"
+                        for widget in app.text_input
+                    )
+                )
+
+                column_name_input = next(
+                    widget for widget in app.text_input
+                    if widget.label == "Column 1 name"
+                )
+                column_name_input.set_value("weight").run()
+                renamed_dataframe = app.data_editor[0].value
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+                column_type = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Column 1 type"
+                )
+                column_type.select("Text").run()
+                text_dataframe = app.data_editor[0].value
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+
+                visibility_checkbox = next(
+                    widget for widget in app.checkbox
+                    if widget.label == "Visible"
+                )
+                visibility_checkbox.uncheck().run()
+                self.assertFalse(
+                    any(
+                        widget.label == "Column 1 name"
+                        for widget in app.text_input
+                    )
+                )
+                self.assertIn("weight", app.data_editor[0].value.columns)
+
+                add_column_button = next(
+                    widget for widget in app.button if widget.label == "+"
+                )
+                add_column_button.click().run()
+                added_second_dataframe = app.data_editor[0].value
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(
+            ["student", "New column", "score"],
+            list(added_dataframe.columns),
+        )
+        self.assertTrue(added_dataframe["New column"].isna().all())
+        self.assertIn("weight", renamed_dataframe.columns)
+        self.assertEqual("string", str(text_dataframe["weight"].dtype))
+        self.assertNotIn("weight", numeric_variables.options)
+        self.assertIn("score", numeric_variables.options)
+        self.assertEqual(
+            ["student", "weight", "New column", "score"],
+            list(added_second_dataframe.columns),
+        )
+
     def test_checked_picker_contains_only_saved_shared_datasets(self):
         first_dataset = pd.DataFrame({"student": ["A"], "score": [3]})
         second_dataset = pd.DataFrame({"student": ["B"], "score": [5]})
