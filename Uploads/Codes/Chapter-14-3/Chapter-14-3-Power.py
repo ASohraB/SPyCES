@@ -4,9 +4,8 @@ results_df = pd.DataFrame()
 for i in range(500):
 
     X = np.random.normal(size=100)
-    Y = 0.30 * X + np.random.normal(size=100) #
-    #Y = 0.30 * X + np.sqrt(1 - rho**2) + np.random.normal(size=100) * #uncomment if correlation 
-    np.random.normal(size=100)
+    Y = 0.30 * X + np.random.normal(size=100) # 0.30 for population slope (beta1)
+    #Y = 0.30 * X + np.sqrt(1 - 0.30 ** 2) * np.random.normal(size=100) #uncomment for corr rho=0.30 
 
     model = smf.ols("Y ~ X", pd.DataFrame({"Y": Y, "X": X})).fit()
 
