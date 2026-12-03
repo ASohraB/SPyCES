@@ -224,3 +224,7 @@ Uploads/Datasets/*
 Uploads/Codes/*
 !Uploads/Codes/.gitkeep
 !Uploads/Codes/Chapter-14-1.py
+!Uploads/Codes/Chapter-14-1/
+!Uploads/Codes/Chapter-14-1/**
+!Uploads/Codes/Chapter-14-2/
+!Uploads/Codes/Chapter-14-2/**

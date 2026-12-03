@@ -25,7 +25,8 @@ import streamlit.components.v1 as components
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from dataset_storage import (
-    load_shared_dataset,
+    append_to_shared_dataset,
+    load_shared_datasets,
     load_shared_python_files,
     save_shared_dataset,
     save_shared_python_file,
@@ -273,38 +274,80 @@ DATASETS = {
 }
 
 try:
-    shared_df, shared_saved_at = load_shared_dataset(SQLITE_DB_PATH)
+    shared_datasets = load_shared_datasets(SQLITE_DB_PATH)
     shared_python_files = load_shared_python_files(SQLITE_DB_PATH)
 except (sqlite3.Error, OSError, ValueError) as error:
     st.sidebar.error(f"Could not load the shared SQLite dataset: {error}")
     st.stop()
 
-if st.session_state.pop("activate_shared_dataset", False):
+shared_dataset_names = list(shared_datasets)
+activated_shared_dataset = st.session_state.pop("activate_shared_dataset", None)
+if activated_shared_dataset:
     st.session_state["use_shared_dataset"] = True
+    st.session_state["dataset_selection"] = activated_shared_dataset
 
 if "use_shared_dataset" not in st.session_state:
-    st.session_state["use_shared_dataset"] = shared_df is not None
+    st.session_state["use_shared_dataset"] = bool(shared_dataset_names)
+if not shared_dataset_names:
+    st.session_state["use_shared_dataset"] = False
+if "dataset_selection" not in st.session_state:
+    st.session_state["dataset_selection"] = (
+        shared_dataset_names[-1]
+        if st.session_state["use_shared_dataset"]
+        else next(iter(DATASETS))
+    )
+if (
+    st.session_state["use_shared_dataset"]
+    and st.session_state["dataset_selection"] not in shared_dataset_names
+):
+    st.session_state["dataset_selection"] = shared_dataset_names[-1]
+elif (
+    not st.session_state["use_shared_dataset"]
+    and st.session_state["dataset_selection"] not in DATASETS
+):
+    st.session_state["dataset_selection"] = next(iter(DATASETS))
 
-if st.session_state.pop("shared_dataset_saved", False):
-    st.sidebar.success("Shared dataset saved.")
 
-use_shared_dataset = st.sidebar.checkbox(
+def _select_shared_dataset():
+    st.session_state["dataset_selection"] = shared_dataset_names[-1]
+
+
+def _select_builtin_dataset():
+    if st.session_state.get("dataset_selection") in shared_dataset_names:
+        st.session_state["dataset_selection"] = next(iter(DATASETS))
+
+saved_shared_dataset_name = st.session_state.pop("shared_dataset_saved", None)
+if saved_shared_dataset_name:
+    st.sidebar.success(f"Added {saved_shared_dataset_name}.")
+
+show_shared_dataset = st.sidebar.checkbox(
     "Use shared SQLite dataset",
-    disabled=shared_df is None,
+    disabled=not shared_dataset_names,
     key="use_shared_dataset",
+    on_change=(
+        _select_shared_dataset
+        if shared_dataset_names
+        else _select_builtin_dataset
+    ),
 )
-if shared_df is None:
+if not shared_dataset_names:
     st.sidebar.caption("Save a dataset below to make it available to everyone.")
-elif shared_saved_at:
-    st.sidebar.caption(f"Shared dataset last saved: {shared_saved_at}")
+
+dataset_options = shared_dataset_names if show_shared_dataset else list(DATASETS)
 
 dataset_name = st.sidebar.selectbox(
-    "Built-in teaching dataset",
-    list(DATASETS),
-    disabled=use_shared_dataset,
+    "Shared datasets" if show_shared_dataset else "Built-in teaching dataset",
+    dataset_options,
+    key="dataset_selection",
 )
-filename, dataset_note = DATASETS[dataset_name]
-if not use_shared_dataset:
+use_shared_dataset = show_shared_dataset
+if use_shared_dataset:
+    shared_df, shared_saved_at = shared_datasets[dataset_name]
+    filename, dataset_note = None, ""
+else:
+    filename, dataset_note = DATASETS[dataset_name]
+    shared_saved_at = None
+if dataset_note:
     st.sidebar.caption(dataset_note)
 
 uploaded = st.sidebar.file_uploader(
@@ -316,7 +359,7 @@ if uploaded is not None:
     _uploaded_file_path(uploaded, DATA_UPLOAD_DIR)
 
 source_identity = (
-    f"shared:{shared_saved_at or 'unknown'}"
+    f"shared:{dataset_name}:{shared_saved_at or 'unknown'}"
     if use_shared_dataset
     else f"{dataset_name}:{filename or ''}:{uploaded.name if uploaded else ''}"
 )
@@ -352,38 +395,223 @@ else:
     st.session_state.pop("code_loaded_dataframe_revision", None)
 
 df.columns = [str(c).strip() for c in df.columns]
-all_cols = list(df.columns)
-num_cols = list(df.select_dtypes(include=np.number).columns)
-st.sidebar.write(f"{len(df)} rows × {len(df.columns)} columns")
 
 data_preview = None
 if st.checkbox("Show data preview", value=True):
-    data_preview = st.empty()
     preview_key = (
         f"code_dataframe_{data_source_key}_"
         f"{st.session_state.get('code_loaded_dataframe_revision', 0)}"
         if use_code_df else f"dataset_dataframe_{data_source_key}"
     )
-    df = data_preview.data_editor(
-        df,
-        width="stretch",
-        num_rows="dynamic",
-        key=preview_key,
-    )
+    dataframe_state_key = f"{preview_key}_value"
+    editor_revision_key = f"{preview_key}_revision"
+    added_columns_state_key = f"{preview_key}_added_columns"
+    column_types_state_key = f"{preview_key}_column_types"
+    column_visibility_key = f"{preview_key}_column_visible"
+    if dataframe_state_key in st.session_state:
+        df = st.session_state[dataframe_state_key].copy()
 
-st.sidebar.warning(
-    "Saving replaces the shared dataset for all users. "
-    "Use this only when that is intended."
-)
-if st.sidebar.button("Save current data as shared SQLite dataset"):
+    add_column_col, editor_col = st.columns([0.45, 10])
+    with add_column_col:
+        add_column = st.button(
+            "+",
+            key=f"{preview_key}_add_column",
+            help="Add a column after the first column",
+        )
+    if add_column:
+        column_name = "New column"
+        suffix = 2
+        while column_name in df.columns:
+            column_name = f"New column {suffix}"
+            suffix += 1
+        added_column_names = st.session_state.get(added_columns_state_key, [])
+        insert_at = min(1, len(df.columns))
+        for added_column_name in added_column_names:
+            if added_column_name in df.columns:
+                insert_at = max(
+                    insert_at,
+                    df.columns.get_loc(added_column_name) + 1,
+                )
+        df.insert(
+            insert_at,
+            column_name,
+            pd.Series(np.nan, index=df.index, dtype=float),
+        )
+        st.session_state[added_columns_state_key] = [
+            *added_column_names,
+            column_name,
+        ]
+        st.session_state[
+            f"{column_visibility_key}_{len(added_column_names)}"
+        ] = True
+        column_types = dict(
+            st.session_state.get(column_types_state_key, {})
+        )
+        column_types[column_name] = "Numeric"
+        st.session_state[column_types_state_key] = column_types
+        st.session_state[dataframe_state_key] = df.copy()
+        st.session_state[editor_revision_key] = (
+            st.session_state.get(editor_revision_key, 0) + 1
+        )
+
+    added_column_names = list(
+        st.session_state.get(added_columns_state_key, [])
+    )
+    visible_added_columns = [
+        (index, column_name)
+        for index, column_name in enumerate(added_column_names)
+        if st.session_state.get(f"{column_visibility_key}_{index}", True)
+    ]
+    hidden_added_columns = [
+        (index, column_name)
+        for index, column_name in enumerate(added_column_names)
+        if not st.session_state.get(f"{column_visibility_key}_{index}", True)
+    ]
+    column_types = dict(st.session_state.get(column_types_state_key, {}))
+    renamed_columns = False
+    if hidden_added_columns:
+        with st.popover("Restore hidden columns"):
+            for index, column_name in hidden_added_columns:
+                st.checkbox(
+                    column_name,
+                    key=f"{column_visibility_key}_{index}",
+                )
+    if visible_added_columns:
+        with st.container(height=220, border=True):
+            st.caption("Added column settings")
+            for index, column_name in visible_added_columns:
+                name_col, type_col, visibility_col = st.columns([3, 1, 1])
+                with name_col:
+                    edited_name = st.text_input(
+                        f"Column {index + 1} name",
+                        value=column_name,
+                        key=f"{preview_key}_column_name_{index}",
+                    ).strip()
+                if not edited_name:
+                    st.error("Column names cannot be empty.")
+                elif edited_name != column_name:
+                    if edited_name in df.columns:
+                        st.error(
+                            f"A column named {edited_name!r} already exists."
+                        )
+                    else:
+                        df = df.rename(columns={column_name: edited_name})
+                        column_types[edited_name] = column_types.pop(
+                            column_name,
+                            "Numeric",
+                        )
+                        added_column_names[index] = edited_name
+                        renamed_columns = True
+                        column_name = edited_name
+
+                current_type = column_types.get(column_name, "Numeric")
+                with type_col:
+                    selected_type = st.selectbox(
+                        f"Column {index + 1} type",
+                        ("Numeric", "Text"),
+                        index=0 if current_type == "Numeric" else 1,
+                        key=f"{preview_key}_column_type_{index}",
+                    )
+                with visibility_col:
+                    st.checkbox(
+                        "Visible",
+                        key=f"{column_visibility_key}_{index}",
+                        help="Hide this added column from the data table",
+                    )
+                if selected_type != current_type:
+                    try:
+                        if selected_type == "Text":
+                            df[column_name] = df[column_name].astype("string")
+                        else:
+                            df[column_name] = pd.to_numeric(
+                                df[column_name],
+                                errors="raise",
+                            )
+                    except (TypeError, ValueError) as error:
+                        st.error(
+                            f"Could not change {column_name!r} to "
+                            f"{selected_type.lower()}: {error}"
+                        )
+                    else:
+                        column_types[column_name] = selected_type
+                        renamed_columns = True
+    st.session_state[column_types_state_key] = column_types
+    st.session_state[added_columns_state_key] = added_column_names
+    if renamed_columns:
+        st.session_state[dataframe_state_key] = df.copy()
+        st.session_state[editor_revision_key] = (
+            st.session_state.get(editor_revision_key, 0) + 1
+        )
+
+    editor_key = (
+        f"{preview_key}_{st.session_state.get(editor_revision_key, 0)}"
+    )
+    hidden_column_names = {
+        column_name for _, column_name in hidden_added_columns
+    }
+    displayed_columns = [
+        column_name for column_name in df.columns
+        if column_name not in hidden_column_names
+    ]
+    with editor_col:
+        data_preview = st.empty()
+        df = data_preview.data_editor(
+            df,
+            width="stretch",
+            num_rows="dynamic",
+            column_order=displayed_columns,
+            key=editor_key,
+        )
+    st.session_state[dataframe_state_key] = df.copy()
+
+all_cols = list(df.columns)
+num_cols = list(df.select_dtypes(include=np.number).columns)
+st.sidebar.write(f"{len(df)} rows × {len(df.columns)} columns")
+
+st.sidebar.warning("Shared datasets are available to all users.")
+add_shared_col, append_shared_col = st.sidebar.columns(2)
+if add_shared_col.button("Add current data as shared SQLite dataset"):
     try:
-        save_shared_dataset(df, SQLITE_DB_PATH)
+        saved_name = save_shared_dataset(df, SQLITE_DB_PATH)
     except (sqlite3.Error, OSError, TypeError, ValueError) as error:
         st.sidebar.error(f"Could not save the shared SQLite dataset: {error}")
     else:
-        st.session_state["activate_shared_dataset"] = True
-        st.session_state["shared_dataset_saved"] = True
+        st.session_state["activate_shared_dataset"] = saved_name
+        st.session_state["shared_dataset_saved"] = saved_name
         st.rerun()
+append_target_name = (
+    dataset_name if use_shared_dataset else (
+        shared_dataset_names[-1] if shared_dataset_names else None
+    )
+)
+if append_shared_col.button(
+    "Append current data to shared dataset",
+    disabled=append_target_name is None,
+    help=(
+        f"Append rows to {append_target_name}."
+        if append_target_name
+        else "Add a shared dataset first."
+    ),
+):
+    try:
+        appended_name = append_to_shared_dataset(
+            df,
+            append_target_name,
+            SQLITE_DB_PATH,
+        )
+    except (sqlite3.Error, OSError, TypeError, ValueError) as error:
+        st.sidebar.error(f"Could not append to the shared SQLite dataset: {error}")
+    else:
+        st.session_state["activate_shared_dataset"] = appended_name
+        st.session_state["shared_dataset_appended"] = appended_name
+        st.rerun()
+
+appended_shared_dataset_name = st.session_state.pop(
+    "shared_dataset_appended",
+    None,
+)
+if appended_shared_dataset_name:
+    st.sidebar.success(f"Appended current data to {appended_shared_dataset_name}.")
 
 data_csv = df.to_csv(index=False).encode("utf-8")
 st.sidebar.download_button(
@@ -985,12 +1213,41 @@ if not analysis.startswith("13."):
             file_selection_key = "shared_code_file_selection"
             load_file_button_key = "load_shared_code_file"
         else:
+            st.session_state.setdefault("saved_code_directory", "")
+            saved_code_directory = Path(st.session_state["saved_code_directory"])
+            code_directory = CODE_UPLOAD_DIR / saved_code_directory
+            if not code_directory.is_dir():
+                saved_code_directory = Path()
+                code_directory = CODE_UPLOAD_DIR
+                st.session_state["saved_code_directory"] = ""
+
+            st.caption(
+                f"Folder: /{saved_code_directory.as_posix() if saved_code_directory.parts else ''}"
+            )
+            if saved_code_directory.parts and st.button(
+                "Up one folder",
+                key="saved_code_up_one_folder",
+            ):
+                st.session_state["saved_code_directory"] = (
+                    saved_code_directory.parent.as_posix()
+                    if saved_code_directory.parent.parts
+                    else ""
+                )
+                st.rerun()
+
             saved_code_files = sorted(
-                (
+                [
+                    f"{path.name}/"
+                    for path in code_directory.iterdir()
+                    if path.is_dir() and not path.is_symlink()
+                ]
+                + [
                     path.name
-                    for path in CODE_UPLOAD_DIR.iterdir()
-                    if path.is_file() and path.suffix.lower() == ".py"
-                ),
+                    for path in code_directory.iterdir()
+                    if path.is_file()
+                    and not path.is_symlink()
+                    and path.suffix.lower() == ".py"
+                ],
                 key=str.casefold,
             )
             file_placeholder = "Select a saved file..."
@@ -1003,16 +1260,29 @@ if not analysis.startswith("13."):
             saved_code_options,
             key=file_selection_key,
         )
+        selected_local_folder = (
+            not use_shared_python_files
+            and selected_code_file != file_placeholder
+            and selected_code_file.endswith("/")
+        )
         load_saved_code = st.button(
-            "Load selected file",
+            "Open selected folder" if selected_local_folder else "Load selected file",
             disabled=selected_code_file == file_placeholder,
             key=load_file_button_key,
         )
         if load_saved_code:
-            if use_shared_python_files:
+            if selected_local_folder:
+                folder_name = selected_code_file[:-1]
+                st.session_state["saved_code_directory"] = (
+                    (saved_code_directory / folder_name).as_posix()
+                    if saved_code_directory.parts
+                    else folder_name
+                )
+                st.rerun()
+            elif use_shared_python_files:
                 saved_code = shared_python_files[selected_code_file]
             else:
-                saved_code_path = CODE_UPLOAD_DIR / selected_code_file
+                saved_code_path = code_directory / selected_code_file
                 try:
                     saved_code = saved_code_path.read_bytes().decode("utf-8-sig")
                 except UnicodeDecodeError:
@@ -1036,8 +1306,9 @@ if not analysis.startswith("13."):
             key="load_code_file",
         )
         shared_filename_default = (
-            selected_code_file
+            Path(selected_code_file.rstrip("/")).name
             if selected_code_file != file_placeholder
+            and not selected_local_folder
             else "analysis.py"
         )
         shared_filename_key = (
