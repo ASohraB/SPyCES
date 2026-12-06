@@ -18,6 +18,263 @@ APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 
 
 class SharedDatasetAppTests(unittest.TestCase):
+    def test_numeric_type_change_updates_untouched_generated_code(self):
+        initial = pd.DataFrame({"score": [3]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                next(w for w in app.button if w.label == "+").click().run()
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+                numeric_variables.set_value(["score", "New column"]).run()
+
+                column_type = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Column 1 type"
+                )
+                column_type.select("Text").run()
+                text_code = app.session_state["analysis_code"]
+
+                column_type = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Column 1 type"
+                )
+                column_type.select("Numeric").run()
+                numeric_code = app.session_state["analysis_code"]
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertIn("x = df[['score']]", text_code)
+        self.assertIn("x = df[['score', 'New column']]", numeric_code)
+
+    def test_entered_value_in_added_column_persists_across_rerun(self):
+        initial = pd.DataFrame({"student": ["A"], "score": [3]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                add_column_button = next(
+                    widget for widget in app.button if widget.label == "+"
+                )
+                add_column_button.click().run()
+
+                editor = app.data_editor[0]
+                dataframe_state_key = f"{editor.key.rsplit('_', 1)[0]}_value"
+                app.session_state[editor.key] = {
+                    "edited_rows": {0: {"New column": 12.5}},
+                    "added_rows": [],
+                    "deleted_rows": [],
+                }
+                app.run()
+                value_after_edit = app.session_state[dataframe_state_key].loc[
+                    0, "New column"
+                ]
+                app.run()
+                value_after_rerun = app.session_state[dataframe_state_key].loc[
+                    0, "New column"
+                ]
+                column_type = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Column 1 type"
+                )
+                column_type.select("Text").run()
+                editor = app.data_editor[0]
+                app.session_state[editor.key] = {
+                    "edited_rows": {0: {"New column": "hello"}},
+                    "added_rows": [],
+                    "deleted_rows": [],
+                }
+                app.run()
+                text_value_after_edit = app.session_state[
+                    dataframe_state_key
+                ].loc[0, "New column"]
+                app.run()
+                text_value_after_rerun = app.session_state[
+                    dataframe_state_key
+                ].loc[0, "New column"]
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(12.5, value_after_edit)
+        self.assertEqual(12.5, value_after_rerun)
+        self.assertEqual("hello", text_value_after_edit)
+        self.assertEqual("hello", text_value_after_rerun)
+
+    def test_column_type_updates_numeric_variables_and_custom_code(self):
+        initial = pd.DataFrame({"score": [3]})
+        custom_line = "# keep my custom analysis"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                add_column_button = next(
+                    widget for widget in app.button if widget.label == "+"
+                )
+                add_column_button.click().run()
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+                numeric_variables.set_value(["score", "New column"]).run()
+
+                app.session_state["analysis_code"] += f"\n{custom_line}"
+                app.session_state["code_editor_initial_value"] += f"\n{custom_line}"
+                initial_editor_revision = app.session_state["code_editor_revision"]
+                column_type = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Column 1 type"
+                )
+                column_type.select("Text").run()
+                text_selection = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                ).value
+                text_code = app.session_state["analysis_code"]
+
+                column_type = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Column 1 type"
+                )
+                column_type.select("Numeric").run()
+                numeric_selection = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                ).value
+                numeric_code = app.session_state["analysis_code"]
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(["score"], text_selection)
+        self.assertIn("x = df[['score']]", text_code)
+        self.assertNotIn("'New column'", text_code)
+        self.assertIn(custom_line, text_code)
+        self.assertEqual(["score", "New column"], numeric_selection)
+        self.assertIn("x = df[['score', 'New column']]", numeric_code)
+        self.assertIn(custom_line, numeric_code)
+        self.assertGreater(
+            app.session_state["code_editor_revision"],
+            initial_editor_revision,
+        )
+
+    def test_renaming_selected_column_updates_variables_and_custom_code(self):
+        initial = pd.DataFrame({"score": [3]})
+        custom_line = "# keep my custom analysis"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                add_column_button = next(
+                    widget for widget in app.button if widget.label == "+"
+                )
+                add_column_button.click().run()
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+                numeric_variables.set_value(["score", "New column"]).run()
+
+                app.session_state["analysis_code"] += f"\n{custom_line}"
+                app.session_state["code_editor_initial_value"] += f"\n{custom_line}"
+                column_name_input = next(
+                    widget for widget in app.text_input
+                    if widget.label == "Column 1 name"
+                )
+                column_name_input.set_value("weight").run()
+
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+                table = app.data_editor[0].value
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(["score", "weight"], numeric_variables.value)
+        self.assertIn("x = df[['score', 'weight']]", app.session_state["analysis_code"])
+        self.assertNotIn("'New column'", app.session_state["analysis_code"])
+        self.assertIn(custom_line, app.session_state["analysis_code"])
+        self.assertIn("weight", table.columns)
+
+    def test_numeric_variable_changes_preserve_custom_python_code(self):
+        initial = pd.DataFrame({"score": [3], "age": [20]})
+        source_code = "print('keep my analysis')"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                custom_line = "# keep my custom analysis"
+                source_code = (
+                    app.session_state["analysis_code"] + f"\n{custom_line}"
+                )
+                app.session_state["analysis_code"] = source_code
+                app.session_state["code_editor_initial_value"] = source_code
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+
+                numeric_variables.set_value(["score"]).run()
+                self.assertIn("x = df[['score']]", app.session_state["analysis_code"])
+                self.assertNotIn("'age'", app.session_state["analysis_code"])
+                self.assertIn(custom_line, app.session_state["analysis_code"])
+
+                numeric_variables = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Numeric variables"
+                )
+                numeric_variables.set_value(["score", "age"]).run()
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertIn("x = df[['score', 'age']]", app.session_state["analysis_code"])
+        self.assertIn(custom_line, app.session_state["analysis_code"])
+        self.assertEqual(
+            app.session_state["analysis_code"],
+            app.session_state["code_editor_initial_value"],
+        )
+
+    def test_table_changes_preserve_custom_python_code(self):
+        initial = pd.DataFrame({"student": ["A"], "score": [3]})
+        source_code = "print('keep my analysis')"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            save_shared_dataset(initial, database_path)
+
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                app.session_state["analysis_code"] = source_code
+                app.session_state["code_editor_initial_value"] = source_code
+                app.session_state["code_editor_generated_signature"] = "previous-code"
+
+                add_column_button = next(
+                    widget for widget in app.button if widget.label == "+"
+                )
+                add_column_button.click().run()
+
+                self.assertEqual(source_code, app.session_state["analysis_code"])
+                self.assertEqual(
+                    source_code,
+                    app.session_state["code_editor_initial_value"],
+                )
+
+        self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(source_code, app.session_state["analysis_code"])
+        self.assertEqual(source_code, app.session_state["code_editor_initial_value"])
+
     def test_add_column_inserts_blank_column_after_first_column(self):
         initial = pd.DataFrame({"student": ["A"], "score": [3]})
 
@@ -77,6 +334,10 @@ class SharedDatasetAppTests(unittest.TestCase):
                         for widget in app.text_input
                     )
                 )
+                self.assertEqual(
+                    1,
+                    sum(widget.label == "Visible" for widget in app.checkbox),
+                )
                 self.assertIn("weight", app.data_editor[0].value.columns)
 
                 add_column_button = next(
@@ -84,6 +345,12 @@ class SharedDatasetAppTests(unittest.TestCase):
                 )
                 add_column_button.click().run()
                 added_second_dataframe = app.data_editor[0].value
+                self.assertFalse(
+                    any(
+                        widget.label == "Column 1 name"
+                        for widget in app.text_input
+                    )
+                )
 
         self.assertEqual([], [exception.message for exception in app.exception])
         self.assertEqual(
@@ -146,6 +413,10 @@ class SharedDatasetAppTests(unittest.TestCase):
 
             with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
                 app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                source_code = "print('keep my analysis')"
+                app.session_state["analysis_code"] = source_code
+                app.session_state["code_editor_initial_value"] = source_code
+                app.session_state["code_editor_generated_signature"] = "previous-code"
                 editor = app.data_editor[0]
                 app.session_state[editor.key] = {
                     "edited_rows": {},
@@ -164,6 +435,8 @@ class SharedDatasetAppTests(unittest.TestCase):
                 ).run()
 
         self.assertEqual([], [exception.message for exception in app.exception])
+        self.assertEqual(source_code, app.session_state["analysis_code"])
+        self.assertEqual(source_code, app.session_state["code_editor_initial_value"])
         self.assertEqual(
             [],
             [exception.message for exception in reloaded_app.exception],

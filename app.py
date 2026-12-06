@@ -1,4 +1,5 @@
 import ast
+import difflib
 import os
 import sqlite3
 import traceback
@@ -68,6 +69,61 @@ def _load_code_into_editor(code):
     st.session_state["code_editor_initial_value"] = code
     st.session_state["analysis_code"] = code
     st.session_state["code_editor_revision"] += 1
+
+
+def _merge_generated_code_changes(editor_code, previous_code, generated_code):
+    previous_lines = previous_code.splitlines(keepends=True)
+    generated_lines = generated_code.splitlines(keepends=True)
+    matcher = difflib.SequenceMatcher(
+        None,
+        previous_lines,
+        generated_lines,
+        autojunk=False,
+    )
+    for operation, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+        if operation != "replace":
+            continue
+        old_lines = "".join(previous_lines[old_start:old_end])
+        new_lines = "".join(generated_lines[new_start:new_end])
+        if old_lines in editor_code:
+            editor_code = editor_code.replace(old_lines, new_lines, 1)
+        else:
+            old_line_content = old_lines.rstrip("\r\n")
+            new_line_content = new_lines.rstrip("\r\n")
+            if old_line_content and old_line_content in editor_code:
+                editor_code = editor_code.replace(
+                    old_line_content,
+                    new_line_content,
+                    1,
+                )
+    return editor_code
+
+
+def _preserve_editor_code_after_input_change():
+    editor_code = st.session_state.get("analysis_code")
+    generated_signature = st.session_state.get("code_editor_generated_signature")
+    if editor_code is not None and generated_signature is not None:
+        st.session_state["preserve_editor_code_after_input_change"] = True
+        st.session_state["merge_generated_code_after_input_change"] = True
+
+
+def _persist_data_editor_changes(dataframe_state_key, editor_key):
+    editor_state = st.session_state[editor_key]
+    edited_rows = editor_state.get("edited_rows", {})
+    if not edited_rows:
+        return
+
+    dataframe = st.session_state[dataframe_state_key].copy()
+    for row_index, changes in edited_rows.items():
+        row_position = int(row_index)
+        if not 0 <= row_position < len(dataframe):
+            continue
+        for column_name, value in changes.items():
+            column_position = dataframe.columns.get_loc(column_name)
+            dataframe.iat[row_position, column_position] = value
+
+    st.session_state[dataframe_state_key] = dataframe
+    st.session_state["preserve_editor_code_after_input_change"] = True
 
 
 def _handle_saved_code_selection(
@@ -477,7 +533,9 @@ if st.checkbox("Show data preview", value=True):
     editor_revision_key = f"{preview_key}_revision"
     added_columns_state_key = f"{preview_key}_added_columns"
     column_types_state_key = f"{preview_key}_column_types"
-    column_visibility_key = f"{preview_key}_column_visible"
+    added_column_settings_visibility_key = (
+        f"{preview_key}_added_column_settings_visible"
+    )
     if dataframe_state_key in st.session_state:
         df = st.session_state[dataframe_state_key].copy()
 
@@ -489,6 +547,7 @@ if st.checkbox("Show data preview", value=True):
             help="Add a column after the first column",
         )
     if add_column:
+        st.session_state["preserve_editor_code_after_input_change"] = True
         column_name = "New column"
         suffix = 2
         while column_name in df.columns:
@@ -511,9 +570,6 @@ if st.checkbox("Show data preview", value=True):
             *added_column_names,
             column_name,
         ]
-        st.session_state[
-            f"{column_visibility_key}_{len(added_column_names)}"
-        ] = True
         column_types = dict(
             st.session_state.get(column_types_state_key, {})
         )
@@ -527,87 +583,103 @@ if st.checkbox("Show data preview", value=True):
     added_column_names = list(
         st.session_state.get(added_columns_state_key, [])
     )
-    visible_added_columns = [
-        (index, column_name)
-        for index, column_name in enumerate(added_column_names)
-        if st.session_state.get(f"{column_visibility_key}_{index}", True)
-    ]
-    hidden_added_columns = [
-        (index, column_name)
-        for index, column_name in enumerate(added_column_names)
-        if not st.session_state.get(f"{column_visibility_key}_{index}", True)
+    st.session_state.setdefault(added_column_settings_visibility_key, True)
+    added_column_settings_visible = st.session_state[
+        added_column_settings_visibility_key
     ]
     column_types = dict(st.session_state.get(column_types_state_key, {}))
     renamed_columns = False
-    if hidden_added_columns:
-        with st.popover("Restore hidden columns"):
-            for index, column_name in hidden_added_columns:
-                st.checkbox(
-                    column_name,
-                    key=f"{column_visibility_key}_{index}",
-                )
-    if visible_added_columns:
+    if added_column_names:
         with st.container(height=220, border=True):
-            st.caption("Added column settings")
-            for index, column_name in visible_added_columns:
-                name_col, type_col, visibility_col = st.columns([3, 1, 1])
-                with name_col:
-                    edited_name = st.text_input(
-                        f"Column {index + 1} name",
-                        value=column_name,
-                        key=f"{preview_key}_column_name_{index}",
-                    ).strip()
-                if not edited_name:
-                    st.error("Column names cannot be empty.")
-                elif edited_name != column_name:
-                    if edited_name in df.columns:
-                        st.error(
-                            f"A column named {edited_name!r} already exists."
-                        )
-                    else:
-                        df = df.rename(columns={column_name: edited_name})
-                        column_types[edited_name] = column_types.pop(
-                            column_name,
-                            "Numeric",
-                        )
-                        added_column_names[index] = edited_name
-                        renamed_columns = True
-                        column_name = edited_name
-
-                current_type = column_types.get(column_name, "Numeric")
-                with type_col:
-                    selected_type = st.selectbox(
-                        f"Column {index + 1} type",
-                        ("Numeric", "Text"),
-                        index=0 if current_type == "Numeric" else 1,
-                        key=f"{preview_key}_column_type_{index}",
-                    )
-                with visibility_col:
-                    st.checkbox(
-                        "Visible",
-                        key=f"{column_visibility_key}_{index}",
-                        help="Hide this added column from the data table",
-                    )
-                if selected_type != current_type:
-                    try:
-                        if selected_type == "Text":
-                            df[column_name] = df[column_name].astype("string")
-                        else:
-                            df[column_name] = pd.to_numeric(
-                                df[column_name],
-                                errors="raise",
+            settings_title, visibility_control = st.columns([3, 1])
+            with settings_title:
+                st.caption("Added column settings")
+            with visibility_control:
+                added_column_settings_visible = st.checkbox(
+                    "Visible",
+                    key=added_column_settings_visibility_key,
+                    help="Show or hide all added column settings",
+                )
+            if added_column_settings_visible:
+                for index, column_name in enumerate(added_column_names):
+                    name_col, type_col = st.columns([3, 1])
+                    with name_col:
+                        edited_name = st.text_input(
+                            f"Column {index + 1} name",
+                            value=column_name,
+                            key=f"{preview_key}_column_name_{index}",
+                        ).strip()
+                    if not edited_name:
+                        st.error("Column names cannot be empty.")
+                    elif edited_name != column_name:
+                        if edited_name in df.columns:
+                            st.error(
+                                f"A column named {edited_name!r} already exists."
                             )
-                    except (TypeError, ValueError) as error:
-                        st.error(
-                            f"Could not change {column_name!r} to "
-                            f"{selected_type.lower()}: {error}"
+                        else:
+                            selected_numeric_variables = st.session_state.get(
+                                "numeric_variables",
+                                [],
+                            )
+                            if column_name in selected_numeric_variables:
+                                st.session_state["numeric_variables"] = [
+                                    edited_name
+                                    if variable == column_name
+                                    else variable
+                                    for variable in selected_numeric_variables
+                                ]
+                            _preserve_editor_code_after_input_change()
+                            df = df.rename(columns={column_name: edited_name})
+                            column_types[edited_name] = column_types.pop(
+                                column_name,
+                                "Numeric",
+                            )
+                            added_column_names[index] = edited_name
+                            renamed_columns = True
+                            column_name = edited_name
+
+                    current_type = column_types.get(column_name, "Numeric")
+                    with type_col:
+                        selected_type = st.selectbox(
+                            f"Column {index + 1} type",
+                            ("Numeric", "Text"),
+                            index=0 if current_type == "Numeric" else 1,
+                            key=f"{preview_key}_column_type_{index}",
                         )
-                    else:
-                        column_types[column_name] = selected_type
-                        renamed_columns = True
+                    if selected_type != current_type:
+                        try:
+                            if selected_type == "Text":
+                                df[column_name] = df[column_name].astype("string")
+                            else:
+                                df[column_name] = pd.to_numeric(
+                                    df[column_name],
+                                    errors="raise",
+                                )
+                        except (TypeError, ValueError) as error:
+                            st.error(
+                                f"Could not change {column_name!r} to "
+                                f"{selected_type.lower()}: {error}"
+                            )
+                        else:
+                            _preserve_editor_code_after_input_change()
+                            numeric_variables = list(
+                                st.session_state.get("numeric_variables", [])
+                            )
+                            if selected_type == "Text":
+                                numeric_variables = [
+                                    variable
+                                    for variable in numeric_variables
+                                    if variable != column_name
+                                ]
+                            elif column_name not in numeric_variables:
+                                numeric_variables.append(column_name)
+                            st.session_state["numeric_variables"] = numeric_variables
+                            column_types[column_name] = selected_type
+                            renamed_columns = True
     st.session_state[column_types_state_key] = column_types
     st.session_state[added_columns_state_key] = added_column_names
     if renamed_columns:
+        st.session_state["preserve_editor_code_after_input_change"] = True
         st.session_state[dataframe_state_key] = df.copy()
         st.session_state[editor_revision_key] = (
             st.session_state.get(editor_revision_key, 0) + 1
@@ -616,22 +688,20 @@ if st.checkbox("Show data preview", value=True):
     editor_key = (
         f"{preview_key}_{st.session_state.get(editor_revision_key, 0)}"
     )
-    hidden_column_names = {
-        column_name for _, column_name in hidden_added_columns
-    }
-    displayed_columns = [
-        column_name for column_name in df.columns
-        if column_name not in hidden_column_names
-    ]
     with editor_col:
         data_preview = st.empty()
-        df = data_preview.data_editor(
+        dataframe_before_edit = df.copy()
+        edited_dataframe = data_preview.data_editor(
             df,
             width="stretch",
             num_rows="dynamic",
-            column_order=displayed_columns,
             key=editor_key,
+            on_change=_persist_data_editor_changes,
+            args=(dataframe_state_key, editor_key),
         )
+    if not dataframe_before_edit.equals(edited_dataframe):
+        st.session_state["preserve_editor_code_after_input_change"] = True
+    df = edited_dataframe
     st.session_state[dataframe_state_key] = df.copy()
 
 all_cols = list(df.columns)
@@ -715,7 +785,18 @@ st.header(analysis)
 code = ""
 
 if analysis.startswith("1."):
-    vars_ = st.multiselect("Numeric variables", num_cols, default=num_cols[:4])
+    st.session_state.setdefault("numeric_variables", num_cols[:4])
+    st.session_state["numeric_variables"] = [
+        variable
+        for variable in st.session_state["numeric_variables"]
+        if variable in num_cols
+    ]
+    vars_ = st.multiselect(
+        "Numeric variables",
+        num_cols,
+        key="numeric_variables",
+        on_change=_preserve_editor_code_after_input_change,
+    )
     code = f'''#df = pd.read_csv("https://raw.githubusercontent.com/fivethirtyeight/data/master/hate-crimes/hate_crimes.csv")
 x = df[{vars_!r}]
 result = pd.DataFrame({{
@@ -1269,16 +1350,32 @@ if not analysis.startswith("13."):
     generated_code_signature = hashlib.md5(code.encode()).hexdigest()
     if "code_editor_initial_value" not in st.session_state:
         st.session_state["code_editor_initial_value"] = code
+    st.session_state.setdefault("code_editor_generated_code", code)
+    st.session_state.setdefault("code_editor_revision", 0)
     preserve_editor_code = st.session_state.pop(
-        "preserve_editor_code_after_dataframe_update",
+        "preserve_editor_code_after_input_change",
+        False,
+    )
+    merge_generated_code = st.session_state.pop(
+        "merge_generated_code_after_input_change",
         False,
     )
     if st.session_state.get("code_editor_generated_signature") != generated_code_signature:
-        if not preserve_editor_code:
+        if merge_generated_code:
+            editor_code = _merge_generated_code_changes(
+                st.session_state.get("analysis_code", ""),
+                st.session_state.get("code_editor_generated_code", ""),
+                code,
+            )
+            st.session_state["code_editor_initial_value"] = editor_code
+            st.session_state["analysis_code"] = editor_code
+            st.session_state["code_editor_revision"] += 1
+        elif not preserve_editor_code:
             st.session_state["code_editor_initial_value"] = code
             st.session_state["analysis_code"] = code
+            st.session_state["code_editor_revision"] += 1
         st.session_state["code_editor_generated_signature"] = generated_code_signature
-    st.session_state.setdefault("code_editor_revision", 0)
+        st.session_state["code_editor_generated_code"] = code
     with file_col:
         use_shared_python_files = st.checkbox(
             "Use shared Python files",
