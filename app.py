@@ -55,6 +55,76 @@ def _uploaded_file_path(uploaded_file, directory):
     return destination
 
 
+def _next_shared_python_filename(filenames):
+    analysis_numbers = []
+    for filename in filenames:
+        stem = Path(filename).stem.casefold()
+        if stem.startswith("analysis") and stem[len("analysis"):].isdigit():
+            analysis_numbers.append(int(stem[len("analysis"):]))
+    return f"analysis{max(analysis_numbers, default=0) + 1}.py"
+
+
+def _load_code_into_editor(code):
+    st.session_state["code_editor_initial_value"] = code
+    st.session_state["analysis_code"] = code
+    st.session_state["code_editor_revision"] += 1
+
+
+def _handle_saved_code_selection(
+    selection_key,
+    placeholder,
+    use_shared_python_files,
+    shared_code_files,
+):
+    selected_file = st.session_state.get(selection_key, placeholder)
+    if selected_file == placeholder:
+        if not use_shared_python_files:
+            current_directory = Path(st.session_state.get("saved_code_directory", ""))
+            if current_directory.parts:
+                parent_directory = current_directory.parent
+                st.session_state["saved_code_directory"] = (
+                    parent_directory.as_posix()
+                    if parent_directory.parts
+                    else ""
+                )
+                st.session_state[selection_key] = (
+                    "Current folder" if parent_directory.parts else placeholder
+                )
+        return
+
+    if selected_file == "Current folder":
+        return
+
+    if not use_shared_python_files and selected_file.endswith("/"):
+        folder_name = selected_file[:-1]
+        current_directory = Path(st.session_state.get("saved_code_directory", ""))
+        st.session_state["saved_code_directory"] = (
+            (current_directory / folder_name).as_posix()
+            if current_directory.parts
+            else folder_name
+        )
+        st.session_state[selection_key] = "Current folder"
+        return
+
+    if use_shared_python_files:
+        code = shared_code_files[selected_file]
+    else:
+        code_path = (
+            CODE_UPLOAD_DIR
+            / Path(st.session_state.get("saved_code_directory", ""))
+            / selected_file
+        )
+        try:
+            code = code_path.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            st.session_state["saved_code_load_error"] = (
+                f"{selected_file} must use UTF-8 encoding."
+            )
+            return
+
+    _load_code_into_editor(code)
+
+
 def _save_download(contents, destination):
     destination.write_bytes(contents)
 
@@ -1177,13 +1247,24 @@ if not analysis.startswith("13."):
     if st.session_state.pop("activate_shared_python_files", False):
         st.session_state["use_shared_python_files"] = True
     if "use_shared_python_files" not in st.session_state:
-        st.session_state["use_shared_python_files"] = bool(shared_python_files)
+        st.session_state["use_shared_python_files"] = False
+    activated_shared_python_filename = st.session_state.pop(
+        "activate_shared_python_filename",
+        None,
+    )
+    if activated_shared_python_filename:
+        st.session_state["shared_code_file_selection"] = (
+            activated_shared_python_filename
+        )
     saved_shared_python_filename = st.session_state.pop(
         "shared_python_file_saved",
         None,
     )
     if saved_shared_python_filename:
         st.success(f"Saved {saved_shared_python_filename} to shared Python files.")
+    saved_code_load_error = st.session_state.pop("saved_code_load_error", None)
+    if saved_code_load_error:
+        st.error(saved_code_load_error)
 
     generated_code_signature = hashlib.md5(code.encode()).hexdigest()
     if "code_editor_initial_value" not in st.session_state:
@@ -1201,7 +1282,6 @@ if not analysis.startswith("13."):
     with file_col:
         use_shared_python_files = st.checkbox(
             "Use shared Python files",
-            disabled=not bool(shared_python_files),
             key="use_shared_python_files",
         )
         if use_shared_python_files:
@@ -1211,7 +1291,6 @@ if not analysis.startswith("13."):
             )
             file_placeholder = "Select a shared file..."
             file_selection_key = "shared_code_file_selection"
-            load_file_button_key = "load_shared_code_file"
         else:
             st.session_state.setdefault("saved_code_directory", "")
             saved_code_directory = Path(st.session_state["saved_code_directory"])
@@ -1224,17 +1303,6 @@ if not analysis.startswith("13."):
             st.caption(
                 f"Folder: /{saved_code_directory.as_posix() if saved_code_directory.parts else ''}"
             )
-            if saved_code_directory.parts and st.button(
-                "Up one folder",
-                key="saved_code_up_one_folder",
-            ):
-                st.session_state["saved_code_directory"] = (
-                    saved_code_directory.parent.as_posix()
-                    if saved_code_directory.parent.parts
-                    else ""
-                )
-                st.rerun()
-
             saved_code_files = sorted(
                 [
                     f"{path.name}/"
@@ -1252,46 +1320,31 @@ if not analysis.startswith("13."):
             )
             file_placeholder = "Select a saved file..."
             file_selection_key = "saved_code_file_selection"
-            load_file_button_key = "load_saved_code_file"
 
-        saved_code_options = [file_placeholder] + saved_code_files
+        saved_code_options = [file_placeholder]
+        if not use_shared_python_files and saved_code_directory.parts:
+            saved_code_options.append("Current folder")
+            st.session_state.setdefault(file_selection_key, "Current folder")
+        saved_code_options.extend(saved_code_files)
         selected_code_file = st.selectbox(
             "Saved Python files",
             saved_code_options,
             key=file_selection_key,
+            on_change=_handle_saved_code_selection,
+            args=(
+                file_selection_key,
+                file_placeholder,
+                use_shared_python_files,
+                shared_python_files,
+            ),
         )
         selected_local_folder = (
             not use_shared_python_files
             and selected_code_file != file_placeholder
             and selected_code_file.endswith("/")
         )
-        load_saved_code = st.button(
-            "Open selected folder" if selected_local_folder else "Load selected file",
-            disabled=selected_code_file == file_placeholder,
-            key=load_file_button_key,
-        )
-        if load_saved_code:
-            if selected_local_folder:
-                folder_name = selected_code_file[:-1]
-                st.session_state["saved_code_directory"] = (
-                    (saved_code_directory / folder_name).as_posix()
-                    if saved_code_directory.parts
-                    else folder_name
-                )
-                st.rerun()
-            elif use_shared_python_files:
-                saved_code = shared_python_files[selected_code_file]
-            else:
-                saved_code_path = code_directory / selected_code_file
-                try:
-                    saved_code = saved_code_path.read_bytes().decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    st.error(f"{selected_code_file} must use UTF-8 encoding.")
-                    saved_code = None
-            if saved_code is not None:
-                st.session_state["code_editor_initial_value"] = saved_code
-                st.session_state["analysis_code"] = saved_code
-                st.session_state["code_editor_revision"] += 1
+        if selected_local_folder:
+            st.caption("Select a folder to browse it, or select a file to load it.")
 
         uploaded_code = st.file_uploader(
             "Import Python file",
@@ -1300,43 +1353,36 @@ if not analysis.startswith("13."):
         )
         if uploaded_code is not None:
             _uploaded_file_path(uploaded_code, CODE_UPLOAD_DIR)
-        import_code = st.button(
-            "Load into editor",
-            disabled=uploaded_code is None,
-            key="load_code_file",
-        )
-        shared_filename_default = (
-            Path(selected_code_file.rstrip("/")).name
-            if selected_code_file != file_placeholder
-            and not selected_local_folder
-            else "analysis.py"
-        )
-        shared_filename_key = (
-            f"shared_python_filename_{'shared' if use_shared_python_files else 'local'}_"
-            f"{selected_code_file if selected_code_file != file_placeholder else 'new'}"
-        )
-        shared_filename = st.text_input(
-            "Shared filename",
-            value=shared_filename_default,
-            key=shared_filename_key,
-        )
-        st.caption(
-            "Shared files are visible to all users; saving an existing name replaces it."
-        )
-        save_shared_code = st.button(
-            "Save current code to shared SQL",
-            key="save_shared_python_file",
-        )
-    if uploaded_code is not None and import_code:
-        try:
-            imported_code = uploaded_code.getvalue().decode("utf-8-sig")
-        except UnicodeDecodeError:
-            with file_col:
-                st.error("The selected file must use UTF-8 encoding.")
+            upload_signature = hashlib.md5(
+                uploaded_code.name.encode("utf-8") + b"\0" + uploaded_code.getvalue()
+            ).hexdigest()
+            if st.session_state.get("loaded_upload_signature") != upload_signature:
+                try:
+                    imported_code = uploaded_code.getvalue().decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    st.error("The selected file must use UTF-8 encoding.")
+                    st.session_state["loaded_upload_signature"] = upload_signature
+                else:
+                    _load_code_into_editor(imported_code)
+                    st.session_state["loaded_upload_signature"] = upload_signature
         else:
-            st.session_state["code_editor_initial_value"] = imported_code
-            st.session_state["analysis_code"] = imported_code
-            st.session_state["code_editor_revision"] += 1
+            st.session_state.pop("loaded_upload_signature", None)
+
+        if use_shared_python_files:
+            shared_filename = st.text_input(
+                "Shared filename",
+                value=_next_shared_python_filename(shared_python_files),
+                key="shared_python_filename",
+            )
+            st.caption(
+                "Shared files are visible to all users; saving an existing name replaces it."
+            )
+            save_shared_code = st.button(
+                "Save current code to shared Python files",
+                key="save_shared_python_file",
+            )
+        else:
+            save_shared_code = False
 
     editor_key = (
         f"analysis_code_editor_{st.session_state['code_editor_revision']}_"
@@ -1350,6 +1396,10 @@ if not analysis.startswith("13."):
             code = st.session_state["code_editor_initial_value"]
             st.session_state["analysis_code"] = code
     if save_shared_code:
+        if not shared_filename.strip():
+            shared_filename = _next_shared_python_filename(shared_python_files)
+        elif Path(shared_filename).suffix.casefold() != ".py":
+            shared_filename = f"{shared_filename}.py"
         try:
             saved_filename = save_shared_python_file(
                 shared_filename,
@@ -1360,7 +1410,7 @@ if not analysis.startswith("13."):
             with file_col:
                 st.error(f"Could not save the shared Python file: {error}")
         else:
-            st.session_state["activate_shared_python_files"] = True
+            st.session_state["activate_shared_python_filename"] = saved_filename
             st.session_state["shared_python_file_saved"] = saved_filename
             st.rerun()
     with file_col:

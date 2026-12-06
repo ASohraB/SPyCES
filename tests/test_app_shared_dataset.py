@@ -230,6 +230,11 @@ class SharedDatasetAppTests(unittest.TestCase):
                 app.session_state["analysis_code"] = source_code
                 app.session_state["code_editor_initial_value"] = source_code
                 app.session_state["code_editor_revision"] += 1
+                shared_files_checkbox = next(
+                    widget for widget in app.checkbox
+                    if widget.label == "Use shared Python files"
+                )
+                shared_files_checkbox.check().run()
                 filename_input = next(
                     widget for widget in app.text_input
                     if widget.label == "Shared filename"
@@ -237,7 +242,7 @@ class SharedDatasetAppTests(unittest.TestCase):
                 filename_input.set_value("shared.py")
                 save_button = next(
                     widget for widget in app.button
-                    if widget.label == "Save current code to shared SQL"
+                    if widget.label == "Save current code to shared Python files"
                 )
                 save_button.click().run()
                 saved_files = load_shared_python_files(database_path)
@@ -246,16 +251,17 @@ class SharedDatasetAppTests(unittest.TestCase):
                     str(APP_PATH),
                     default_timeout=30,
                 ).run()
+                shared_files_checkbox = next(
+                    widget for widget in reloaded_app.checkbox
+                    if widget.label == "Use shared Python files"
+                )
+                self.assertFalse(shared_files_checkbox.value)
+                shared_files_checkbox.check().run()
                 file_picker = next(
                     widget for widget in reloaded_app.selectbox
                     if widget.label == "Saved Python files"
                 )
                 file_picker.select("shared.py").run()
-                load_button = next(
-                    widget for widget in reloaded_app.button
-                    if widget.label == "Load selected file"
-                )
-                load_button.click().run()
 
         self.assertEqual([], [exception.message for exception in app.exception])
         self.assertEqual(
@@ -283,30 +289,30 @@ class SharedDatasetAppTests(unittest.TestCase):
                     widget for widget in app.selectbox
                     if widget.label == "Saved Python files"
                 )
+                self.assertFalse(
+                    any(
+                        button.label in {
+                            "Open selected folder",
+                            "Load selected file",
+                            "Up one folder",
+                        }
+                        for button in app.button
+                    )
+                )
                 self.assertIn("Chapter-14-3/", file_picker.options)
                 file_picker.select("Chapter-14-3/").run()
 
-                open_folder_button = next(
-                    widget for widget in app.button
-                    if widget.label == "Open selected folder"
-                )
-                open_folder_button.click().run()
                 nested_file_picker = next(
                     widget for widget in app.selectbox
                     if widget.label == "Saved Python files"
                 )
                 self.assertIn(nested_filename, nested_file_picker.options)
                 nested_file_picker.select(nested_filename).run()
-                load_button = next(
-                    widget for widget in app.button
-                    if widget.label == "Load selected file"
+                nested_file_picker = next(
+                    widget for widget in app.selectbox
+                    if widget.label == "Saved Python files"
                 )
-                load_button.click().run()
-                up_button = next(
-                    widget for widget in app.button
-                    if widget.label == "Up one folder"
-                )
-                up_button.click().run()
+                nested_file_picker.select("Select a saved file...").run()
                 root_file_picker = next(
                     widget for widget in app.selectbox
                     if widget.label == "Saved Python files"
@@ -315,6 +321,85 @@ class SharedDatasetAppTests(unittest.TestCase):
 
         self.assertEqual([], [exception.message for exception in app.exception])
         self.assertEqual(expected_code, app.session_state["analysis_code"])
+
+    def test_shared_python_checkbox_is_enabled_and_blank_names_are_numbered(self):
+        source_code = "print('numbered script')"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+                checkbox = next(
+                    widget for widget in app.checkbox
+                    if widget.label == "Use shared Python files"
+                )
+                self.assertFalse(checkbox.value)
+                self.assertFalse(checkbox.disabled)
+                self.assertFalse(
+                    any(
+                        button.label == "Save current code to shared Python files"
+                        for button in app.button
+                    )
+                )
+                app.session_state["analysis_code"] = source_code
+                app.session_state["code_editor_initial_value"] = source_code
+                app.session_state["code_editor_revision"] += 1
+                checkbox.check().run()
+                filename_input = next(
+                    widget for widget in app.text_input
+                    if widget.label == "Shared filename"
+                )
+                filename_input.set_value("").run()
+                save_button = next(
+                    widget for widget in app.button
+                    if widget.label == "Save current code to shared Python files"
+                )
+                save_button.click().run()
+                save_button = next(
+                    widget for widget in app.button
+                    if widget.label == "Save current code to shared Python files"
+                )
+                save_button.click().run()
+                saved_files = load_shared_python_files(database_path)
+
+        self.assertEqual(
+            {"analysis1.py": source_code, "analysis2.py": source_code},
+            saved_files,
+        )
+        self.assertEqual([], [exception.message for exception in app.exception])
+
+    def test_uploaded_python_file_loads_into_editor_immediately(self):
+        uploaded_filename = "SPySS-test-immediate-upload.py"
+        uploaded_path = APP_PATH.parent / "Uploads" / "Codes" / uploaded_filename
+        source_code = "print('uploaded immediately')"
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "shared.sqlite3"
+            try:
+                with patch.dict(os.environ, {"SPYSS_SQLITE_PATH": str(database_path)}):
+                    app = AppTest.from_file(
+                        str(APP_PATH),
+                        default_timeout=30,
+                    ).run()
+                    uploader = next(
+                        widget for widget in app.file_uploader
+                        if widget.label == "Import Python file"
+                    )
+                    uploader.set_value(
+                        (uploaded_filename, source_code.encode(), "text/x-python")
+                    ).run()
+                    self.assertEqual(
+                        source_code,
+                        app.session_state["analysis_code"],
+                    )
+                    self.assertFalse(
+                        any(button.label == "Load into editor" for button in app.button)
+                    )
+                    self.assertTrue(uploaded_path.exists())
+            finally:
+                uploaded_path.unlink(missing_ok=True)
+
+        self.assertEqual([], [exception.message for exception in app.exception])
 
 
 if __name__ == "__main__":
