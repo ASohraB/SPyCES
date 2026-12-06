@@ -24,7 +24,6 @@ from markdownify import MarkdownConverter
 from streamlit_quill import st_quill
 import streamlit.components.v1 as components
 import statsmodels.api as sm
-import statsmodels.stats.api as sms
 import statsmodels.formula.api as smf
 from dataset_storage import (
     append_to_shared_dataset,
