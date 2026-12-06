@@ -1,4 +1,4 @@
-# Student Statistics Lab — Teaching Dataset Edition
+# Student Statistics Lab — Teaching Dataset Edition (Note/Caution: VSCode Copilot-Assisted Development!;)
 
 Run:
 
