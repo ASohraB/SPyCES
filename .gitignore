@@ -218,13 +218,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Keep uploaded data and code local to each app checkout.
+# Keep uploaded datasets local to each app checkout.
 Uploads/Datasets/*
 !Uploads/Datasets/.gitkeep
-Uploads/Codes/*
-!Uploads/Codes/.gitkeep
-!Uploads/Codes/Chapter-14-1.py
-!Uploads/Codes/Chapter-14-1/
-!Uploads/Codes/Chapter-14-1/**
-!Uploads/Codes/Chapter-14-2/
-!Uploads/Codes/Chapter-14-2/**
