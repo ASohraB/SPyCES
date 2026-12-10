@@ -19,13 +19,14 @@ try:
     from rpy2.robjects.conversion import localconverter
     from rpy2.robjects.packages import importr
 
-    pandas2ri.activate()
+    rpy2_converter = ro.default_converter + pandas2ri.converter
     RPY2_AVAILABLE = True
 except (ImportError, RuntimeError):
     ro = None
     pandas2ri = None
     localconverter = None
     importr = None
+    rpy2_converter = None
     RPY2_AVAILABLE = False
 
 import streamlit as st
@@ -1560,6 +1561,7 @@ if not analysis.startswith("13."):
             "pandas2ri": pandas2ri,
             "localconverter": localconverter,
             "importr": importr,
+            "rpy2_converter": rpy2_converter,
             "RPY2_AVAILABLE": RPY2_AVAILABLE,
             "plt": plt,
             "sm": sm,
