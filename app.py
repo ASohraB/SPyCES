@@ -10,6 +10,24 @@ import numpy as np
 import pandas as pd
 import pingouin as pg
 import seaborn as sns
+import scipy
+import scipy.stats as scipy_stats
+
+try:
+    import rpy2.robjects as ro
+    from rpy2.robjects import pandas2ri
+    from rpy2.robjects.conversion import localconverter
+    from rpy2.robjects.packages import importr
+
+    pandas2ri.activate()
+    RPY2_AVAILABLE = True
+except (ImportError, RuntimeError):
+    ro = None
+    pandas2ri = None
+    localconverter = None
+    importr = None
+    RPY2_AVAILABLE = False
+
 import streamlit as st
 from streamlit_ace import st_ace
 import hashlib
@@ -369,7 +387,7 @@ def _render_exam_markdown_editor():
 
 st.set_page_config(page_title="Student Statistics Lab", layout="wide")
 st.title("Student Statistics Lab")
-st.caption("pandas for descriptives • seaborn/matplotlib for plots • Pingouin and Statsmodels for inference")
+st.caption("pandas for descriptives • seaborn/matplotlib for plots • SciPy, rpy2/R, Pingouin, and Statsmodels for inference")
 
 # Load data
 DATASETS = {
@@ -1533,6 +1551,16 @@ if not analysis.startswith("13."):
             "np": np,
             "pg": pg,
             "sns": sns,
+            "scipy": scipy,
+            "sp": scipy,
+            "scipy_stats": scipy_stats,
+            "stats": scipy_stats,
+            "ro": ro,
+            "rpy": ro,
+            "pandas2ri": pandas2ri,
+            "localconverter": localconverter,
+            "importr": importr,
+            "RPY2_AVAILABLE": RPY2_AVAILABLE,
             "plt": plt,
             "sm": sm,
             "smf": smf,
