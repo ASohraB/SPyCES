@@ -13,22 +13,6 @@ import seaborn as sns
 import scipy
 import scipy.stats as scipy_stats
 
-try:
-    import rpy2.robjects as ro
-    from rpy2.robjects import pandas2ri
-    from rpy2.robjects.conversion import localconverter
-    from rpy2.robjects.packages import importr
-
-    rpy2_converter = ro.default_converter + pandas2ri.converter
-    RPY2_AVAILABLE = True
-except (ImportError, RuntimeError):
-    ro = None
-    pandas2ri = None
-    localconverter = None
-    importr = None
-    rpy2_converter = None
-    RPY2_AVAILABLE = False
-
 import streamlit as st
 from streamlit_ace import st_ace
 import hashlib
@@ -388,7 +372,7 @@ def _render_exam_markdown_editor():
 
 st.set_page_config(page_title="Student Statistics Lab", layout="wide")
 st.title("Student Statistics Lab")
-st.caption("pandas for descriptives • seaborn/matplotlib for plots • SciPy, rpy2/R, Pingouin, and Statsmodels for inference")
+st.caption("pandas for descriptives • seaborn/matplotlib for plots • SciPy, Pingouin, and Statsmodels for inference")
 
 # Load data
 DATASETS = {
@@ -432,7 +416,7 @@ if activated_shared_dataset:
     st.session_state["dataset_selection"] = activated_shared_dataset
 
 if "use_shared_dataset" not in st.session_state:
-    st.session_state["use_shared_dataset"] = bool(shared_dataset_names)
+    st.session_state["use_shared_dataset"] = False
 if not shared_dataset_names:
     st.session_state["use_shared_dataset"] = False
 if "dataset_selection" not in st.session_state:
@@ -1556,13 +1540,6 @@ if not analysis.startswith("13."):
             "sp": scipy,
             "scipy_stats": scipy_stats,
             "stats": scipy_stats,
-            "ro": ro,
-            "rpy": ro,
-            "pandas2ri": pandas2ri,
-            "localconverter": localconverter,
-            "importr": importr,
-            "rpy2_converter": rpy2_converter,
-            "RPY2_AVAILABLE": RPY2_AVAILABLE,
             "plt": plt,
             "sm": sm,
             "smf": smf,
