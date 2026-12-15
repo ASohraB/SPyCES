@@ -15,3 +15,5 @@ statsmodels
 scikit-learn
 polars
 nilearn
+qiskit
+pylatexenc

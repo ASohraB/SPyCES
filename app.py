@@ -29,6 +29,7 @@ import streamlit.components.v1 as components
 import nilearn
 import nilearn.datasets
 import nilearn.plotting
+import qiskit
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from dataset_storage import (
@@ -1547,6 +1548,7 @@ if not analysis.startswith("13."):
             "sm": sm,
             "smf": smf,
             "nilearn": nilearn,
+            "qiskit": qiskit,
         }
         input_values = env.copy()
         try:
