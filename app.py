@@ -27,6 +27,8 @@ from markdownify import MarkdownConverter
 from streamlit_quill import st_quill
 import streamlit.components.v1 as components
 import nilearn
+import nilearn.datasets
+import nilearn.plotting
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from dataset_storage import (
