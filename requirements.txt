@@ -14,3 +14,4 @@ python-docx
 statsmodels
 scikit-learn
 polars
+nilearn
