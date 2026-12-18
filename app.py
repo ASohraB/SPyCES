@@ -30,6 +30,7 @@ import nilearn
 import nilearn.datasets
 import nilearn.plotting
 import qiskit
+import qiskit_ibm_runtime
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from dataset_storage import (
@@ -1549,6 +1550,7 @@ if not analysis.startswith("13."):
             "smf": smf,
             "nilearn": nilearn,
             "qiskit": qiskit,
+            "qiskit_ibm_runtime": qiskit_ibm_runtime,
         }
         input_values = env.copy()
         try:

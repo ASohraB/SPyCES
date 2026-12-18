@@ -16,4 +16,5 @@ scikit-learn
 polars
 nilearn
 qiskit
+qiskit-ibm-runtime
 pylatexenc
