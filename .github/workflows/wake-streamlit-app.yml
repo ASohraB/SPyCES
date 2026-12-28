@@ -12,4 +12,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Request app
-        run: curl --fail --silent --show-error --location --max-time 120 https://rq-cbm.streamlit.app/
+        run: curl --fail --silent --show-error --location --cookie '' --cookie-jar /dev/null --max-time 120 https://rq-cbm.streamlit.app/
