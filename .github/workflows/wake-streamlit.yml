@@ -1,0 +1,39 @@
+name: Wake Streamlit app
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+
+  workflow_dispatch:
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Check and wake the app if sleeping
+        run: python wake_app.py
+
+      - name: Upload diagnostics if failed
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: wake-diagnostics
+          path: |
+            wake_failure.png
+            wake_failure.txt
+          if-no-files-found: ignore
