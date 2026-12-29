@@ -26,6 +26,11 @@ import markdown as markdown_lib
 from markdownify import MarkdownConverter
 from streamlit_quill import st_quill
 import streamlit.components.v1 as components
+import nilearn
+import nilearn.datasets
+import nilearn.plotting
+import qiskit
+import qiskit_ibm_runtime
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from dataset_storage import (
@@ -1543,6 +1548,9 @@ if not analysis.startswith("13."):
             "plt": plt,
             "sm": sm,
             "smf": smf,
+            "nilearn": nilearn,
+            "qiskit": qiskit,
+            "qiskit_ibm_runtime": qiskit_ibm_runtime,
         }
         input_values = env.copy()
         try:
