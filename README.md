@@ -29,8 +29,7 @@ The code editor also supports a shared list of named `.py` files in this databas
 
 ## One-time app wake check
 
-`wake_app.py` opens the deployed Streamlit app, clicks the wake-up button if shown, and waits up to eight minutes for the app to load. The GitHub Actions workflow runs it every six hours and can also be started manually from the Actions tab. The script exits as soon as the app is running; it is not a background keep-alive service.
-
+`wake_app.py` opens the deployed Streamlit app, clicks the wake-up button if shown, and forces the app to load. The GitHub Actions workflow runs it and can also be started manually from the Actions tab. 
 Install Playwright and its Chromium browser, then run:
 
 ```bash
@@ -38,5 +37,3 @@ pip install playwright
 playwright install chromium
 python wake_app.py
 ```
-
-The eight-minute wait is controlled by `MAX_WAIT_SECONDS = 480` in `wake_app.py`. If the app does not load before that timeout, the script exits with diagnostics in `wake_failure.png` and `wake_failure.txt`. The app host may also put an idle app to sleep independently; running this one-time script does not prevent that.
