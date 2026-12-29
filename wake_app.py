@@ -1,6 +1,6 @@
 from playwright.sync_api import sync_playwright
 
-APP_URL = "https://rq-cbm.streamlit.app/"
+APP_URL = "https://spyces.streamlit.app/"
 SLEEP_TEXT = "Yes, get this app back up!"
 
 
